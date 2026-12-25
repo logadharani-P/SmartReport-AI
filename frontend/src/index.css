@@ -1,0 +1,249 @@
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+
+  --color-brand-50: #f5f3ff;
+  --color-brand-100: #ede9fe;
+  --color-brand-200: #ddd6fe;
+  --color-brand-300: #c4b5fd;
+  --color-brand-400: #a78bfa;
+  --color-brand-500: #8b5cf6;
+  --color-brand-600: #7c3aed;
+  --color-brand-700: #6d28d9;
+  --color-brand-800: #5b21b6;
+  --color-brand-900: #4c1d95;
+  --color-brand-950: #2e1065;
+
+  --color-accent-50: #fff7ed;
+  --color-accent-100: #ffedd5;
+  --color-accent-200: #fed7aa;
+  --color-accent-300: #fdba74;
+  --color-accent-400: #fb923c;
+  --color-accent-500: #f97316;
+  --color-accent-600: #ea580c;
+  --color-accent-700: #c2410c;
+
+  --color-mint-50: #ecfdf5;
+  --color-mint-100: #d1fae5;
+  --color-mint-200: #a7f3d0;
+  --color-mint-300: #6ee7b7;
+  --color-mint-400: #34d399;
+  --color-mint-500: #10b981;
+  --color-mint-600: #059669;
+  --color-mint-700: #047857;
+
+  --color-ink: #1e1b4b;
+
+  --shadow-soft: 0 1px 2px rgb(16 24 40 / 0.04), 0 12px 32px -16px rgb(76 29 149 / 0.18);
+  --shadow-lift: 0 2px 6px rgb(16 24 40 / 0.05), 0 28px 56px -24px rgb(76 29 149 / 0.3);
+
+  --animate-fade-up: fade-up 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-fade-in: fade-in 0.3s ease-out both;
+  --animate-float: float 7s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-[#faf9ff] font-sans text-slate-700 antialiased;
+    font-optical-sizing: auto;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    @apply text-ink;
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background: #ddd6fe;
+    color: #2e1065;
+  }
+
+  button,
+  [role="button"],
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input[type="checkbox"] {
+    accent-color: #6d28d9;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-slate-200/80 bg-white shadow-soft;
+  }
+
+  .card-hover {
+    @apply transition-all duration-300 hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-lift;
+  }
+
+  .btn {
+    @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-all duration-200 select-none focus-visible:ring-4 focus-visible:ring-brand-200 focus-visible:outline-none active:scale-[0.98] disabled:pointer-events-none disabled:opacity-55;
+  }
+
+  .btn-primary {
+    @apply text-white shadow-[0_10px_24px_-10px_rgba(109,40,217,0.7)] hover:brightness-110;
+    background-image: linear-gradient(135deg, #7c3aed 0%, #6d28d9 55%, #5b21b6 100%);
+  }
+
+  .btn-accent {
+    @apply text-white shadow-[0_10px_24px_-10px_rgba(234,88,12,0.65)] hover:brightness-105;
+    background-image: linear-gradient(135deg, #fb923c 0%, #f97316 55%, #ea580c 100%);
+  }
+
+  .btn-secondary {
+    @apply border border-slate-200 bg-white text-slate-700 shadow-[0_1px_2px_rgba(16,24,40,0.05)] hover:border-brand-200 hover:bg-brand-50/60 hover:text-brand-800;
+  }
+
+  .btn-ghost {
+    @apply text-slate-600 hover:bg-slate-100 hover:text-slate-900;
+  }
+
+  .btn-danger {
+    @apply border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100;
+  }
+
+  .btn-sm {
+    @apply gap-1.5 rounded-lg px-3 py-1.5 text-xs;
+  }
+
+  .btn-lg {
+    @apply rounded-2xl px-6 py-3.5 text-base;
+  }
+
+  .btn-icon {
+    @apply inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 focus-visible:ring-4 focus-visible:ring-brand-200 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50;
+  }
+
+  .input {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 shadow-[inset_0_1px_2px_rgba(16,24,40,0.03)] transition placeholder:text-slate-400 focus:border-brand-400 focus:ring-4 focus:ring-brand-100 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500;
+  }
+
+  .label {
+    @apply mb-1.5 block text-sm font-semibold text-slate-700;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold tracking-wide whitespace-nowrap;
+  }
+
+  .badge-purple {
+    @apply bg-brand-50 text-brand-700 ring-1 ring-brand-100 ring-inset;
+  }
+
+  .badge-green {
+    @apply bg-mint-50 text-mint-700 ring-1 ring-mint-200 ring-inset;
+  }
+
+  .badge-blue {
+    @apply bg-sky-50 text-sky-700 ring-1 ring-sky-200 ring-inset;
+  }
+
+  .badge-orange {
+    @apply bg-accent-50 text-accent-700 ring-1 ring-accent-200 ring-inset;
+  }
+
+  .badge-slate {
+    @apply bg-slate-100 text-slate-600 ring-1 ring-slate-200 ring-inset;
+  }
+
+  .badge-red {
+    @apply bg-rose-50 text-rose-700 ring-1 ring-rose-200 ring-inset;
+  }
+
+  .nav-link {
+    @apply flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-slate-600 transition-all duration-200 hover:bg-brand-50/70 hover:text-brand-800;
+  }
+
+  .nav-link-active {
+    @apply bg-brand-600 text-white shadow-[0_10px_22px_-12px_rgba(109,40,217,0.9)] hover:bg-brand-600 hover:text-white;
+  }
+
+  .text-gradient {
+    background: linear-gradient(115deg, #5b21b6 0%, #7c3aed 42%, #ea580c 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .skeleton {
+    @apply rounded-xl bg-slate-200/70;
+    background-image: linear-gradient(90deg, rgba(226, 232, 240, 0.5) 0%, rgba(241, 245, 249, 0.9) 50%, rgba(226, 232, 240, 0.5) 100%);
+    background-size: 200% 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+
+  .section-label {
+    @apply text-[11px] font-bold tracking-[0.14em] text-slate-400 uppercase;
+  }
+}
+
+/* Nice, subtle scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}

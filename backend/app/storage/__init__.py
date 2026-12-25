@@ -1,0 +1,1 @@
+"""Private encrypted vault storage."""

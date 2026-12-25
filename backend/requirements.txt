@@ -1,0 +1,42 @@
+# Core web framework
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+pydantic==2.10.4
+pydantic-settings==2.7.0
+email-validator==2.2.0
+
+# Database
+SQLAlchemy==2.0.36
+alembic==1.14.0
+psycopg[binary]==3.2.3
+pgserver==0.1.4
+
+# Auth & security
+argon2-cffi==23.1.0
+PyJWT==2.10.1
+cryptography==44.0.0
+filetype==1.2.0
+olefile==0.47
+
+# Document processing
+Pillow==11.0.0
+PyMuPDF==1.25.1
+python-docx==1.1.2
+python-pptx==1.0.2
+openpyxl==3.1.5
+numpy==2.5.5
+opencv-python==5.1.0.95
+
+# OCR (RapidOCR = PP-OCR models running on ONNX Runtime; works on CPU everywhere)
+rapidocr-onnxruntime==1.4.4
+
+# Optional preferred OCR engine (install separately if you want native PaddleOCR):
+#   pip install paddlepaddle==3.0.0 paddleocr
+# The application auto-detects PaddleOCR and falls back to RapidOCR when absent.
+
+# HTTP client for AI integration
+httpx==0.28.1
+
+# Testing
+pytest==8.3.4
