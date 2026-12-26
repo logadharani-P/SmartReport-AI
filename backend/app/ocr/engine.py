@@ -88,7 +88,7 @@ def _restore_spaces_from_pixels(
     """
     import cv2
 
-    if not text or any(ch.isspace() for ch in text) or len(text) < 6:
+    if not text or len(text) < 6:
         return text
     # Never insert spaces into date/number/code tokens. Spacing restoration is
     # only for joined natural-language lines (or mixed prose with numbers).
@@ -171,6 +171,10 @@ def _restore_spaces_from_pixels(
             None,
         )
         if idx is None or idx <= 0 or idx >= len(text):
+            continue
+        # Respect spaces the recogniser already produced; only fill missing
+        # gaps between directly adjacent glyphs.
+        if text[idx - 1].isspace() or text[idx].isspace():
             continue
         prev_bounds = char_bounds[idx - 1]
         next_bounds = char_bounds[idx]

@@ -25,13 +25,25 @@ def regenerate_ocr_output(metadata: dict[str, Any], output_format: str, dest_pat
     blocks = metadata_to_blocks(metadata)
     tables = [metadata_to_table(record) for record in metadata.get("tables", [])]
     layout = metadata.get("layout") or []
+    layout_elements = metadata.get("layout_elements") or []
+    image_meta = metadata.get("image") or {}
+    image_size = None
+    if image_meta.get("original_width") and image_meta.get("original_height"):
+        image_size = (int(image_meta["original_width"]), int(image_meta["original_height"]))
     if not layout:
         layout = [{"kind": "block", "index": i} for i in range(len(blocks))]
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if fmt == "xlsx":
         _write_xlsx_workbook(tables, dest_path)
     elif fmt == "docx":
-        _render_docx(blocks, tables, layout, dest_path)
+        _render_docx(
+            blocks,
+            tables,
+            layout,
+            dest_path,
+            layout_elements=layout_elements,
+            image_size=image_size,
+        )
     elif fmt == "pptx":
         _render_pptx(blocks, dest_path)
     elif fmt == "txt":

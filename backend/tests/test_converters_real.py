@@ -323,6 +323,8 @@ def test_image_conversions_without_ocr(client, alice, image_text_file):
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         assert doc.page_count == 1
         assert len(doc[0].get_images(full=True)) == 1
+        # Original-image PDF: raster page only, no searchable text layer.
+        assert doc[0].get_text().strip() == ""
 
 
 def test_image_ocr_to_txt_docx_and_pptx(client, alice, image_text_file):

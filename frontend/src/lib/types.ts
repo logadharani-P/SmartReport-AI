@@ -82,6 +82,14 @@ export interface OCRBlockMeta {
 }
 
 export interface OCRTableCell {
+  row_index?: number;
+  column_index?: number;
+  bbox?: number[] | null;
+  row_span?: number;
+  col_span?: number;
+  merged?: boolean;
+  covered_by_merge?: boolean;
+  alignment?: string;
   text: string;
   ocr_text: string;
   grammar_text?: string | null;
@@ -92,15 +100,42 @@ export interface OCRTableCell {
   edited: boolean;
 }
 
+export interface OCRMergedCell {
+  row: number;
+  column: number;
+  row_span: number;
+  col_span: number;
+  bbox?: number[] | null;
+}
+
 export interface OCRTableMeta {
   index: number;
   id?: string;
   source: string;
   sheet_name?: string;
   bbox: number[];
+  row_count?: number;
+  column_count?: number;
+  merged_cells?: OCRMergedCell[];
   rows: OCRTableCell[][];
   confidence_matrix: (number | null)[][];
   low_confidence_cells: number;
+}
+
+export interface OCRLayoutElement {
+  id?: string;
+  kind: string;
+  subtype?: string;
+  bbox: number[];
+  confidence?: number;
+  method?: string;
+  note?: string;
+  table_index?: number;
+  block_index?: number;
+  rows?: number;
+  columns?: number;
+  merged_cells?: number;
+  source?: string;
 }
 
 export interface OCRReviewSummary {
@@ -115,6 +150,7 @@ export interface OCRMetadata {
   output_format: string;
   engine: string;
   confidence_threshold: number;
+  confidence_note?: string;
   average_confidence: number;
   low_confidence_region_ratio: number;
   total_regions: number;
@@ -140,6 +176,7 @@ export interface OCRMetadata {
   blocks: OCRBlockMeta[];
   tables: OCRTableMeta[];
   layout: Array<{ kind: string; index: number }>;
+  layout_elements?: OCRLayoutElement[];
   corrections: Record<string, unknown>;
   warnings: string[];
   review?: OCRReviewSummary;

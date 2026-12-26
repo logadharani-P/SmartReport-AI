@@ -9,6 +9,7 @@ Two complementary strategies:
 """
 from __future__ import annotations
 
+import logging
 import statistics
 from dataclasses import dataclass, field
 
@@ -18,6 +19,8 @@ import numpy as np
 from app.ocr.engine import OCRLine, confidence_stats, ocr_manager
 from app.ocr.layout import reading_order
 from app.ocr.preprocess import enhance_cell
+
+logger = logging.getLogger("smartreport.ocr")
 
 MAX_GRID_CELLS = 400
 MAX_GRID_ROWS = 120
@@ -53,10 +56,46 @@ class ExtractedTable:
     cell_grammar_texts: list[list[str | None]] = field(default_factory=list)
     cell_reviewed: list[list[bool]] = field(default_factory=list)
     cell_edited: list[list[bool]] = field(default_factory=list)
+    # Optional per-cell geometry. ``cell_boxes`` stores the page coordinate
+    # rectangle for each origin cell (None for covered merged slots).
+    # ``cell_spans`` stores (row_span, col_span) for origin cells and (0, 0)
+    # for cells covered by a merged origin.
+    cell_boxes: list[list[tuple[float, float, float, float] | None]] = field(default_factory=list)
+    cell_spans: list[list[tuple[int, int] | None]] = field(default_factory=list)
+    # Estimated horizontal alignment of the recognised content inside each cell
+    # ("left" | "center" | "right") from text-box position relative to the cell.
+    cell_alignments: list[list[str]] = field(default_factory=list)
 
     @property
     def non_empty_cells(self) -> int:
         return sum(1 for row in self.rows for cell in row if cell and cell.strip())
+
+    @property
+    def merged_cells(self) -> list[dict]:
+        """List merged regions (origin row/column, spans and bounding box)."""
+        self.ensure_metadata()
+        merged: list[dict] = []
+        for r, row in enumerate(self.cell_spans):
+            for c, span in enumerate(row):
+                if not span:
+                    continue
+                row_span, col_span = span
+                if row_span > 1 or col_span > 1:
+                    merged.append(
+                        {
+                            "row": r,
+                            "column": c,
+                            "row_span": row_span,
+                            "col_span": col_span,
+                            "bbox": self.cell_boxes[r][c] if self.cell_boxes else None,
+                        }
+                    )
+        return merged
+
+    def is_covered(self, row: int, column: int) -> bool:
+        self.ensure_metadata()
+        span = self.cell_spans[row][column]
+        return span is not None and (span[0] == 0 or span[1] == 0)
 
     @property
     def confidence_matrix(self) -> list[list[float | None]]:
@@ -86,48 +125,82 @@ class ExtractedTable:
         return flagged
 
     def ensure_metadata(self) -> None:
-        """Keep per-cell metadata matrices aligned with ``rows``."""
+        """Keep per-cell metadata and geometry matrices aligned with ``rows``."""
         n_rows = len(self.rows)
-        n_cols = max((len(row) for row in self.rows), default=0)
-        while len(self.cell_confidences) < n_rows:
-            self.cell_confidences.append([None] * len(self.rows[len(self.cell_confidences)]))
-        for r, row in enumerate(self.rows):
-            while len(self.cell_confidences[r]) < len(row):
-                self.cell_confidences[r].append(None)
-            if not self.cell_ocr_texts:
-                self.cell_ocr_texts = [[value for value in row] for row in self.rows]
-            while len(self.cell_ocr_texts) <= r:
-                self.cell_ocr_texts.append(list(row))
-            while len(self.cell_ocr_texts[r]) < len(row):
-                self.cell_ocr_texts[r].append(row[len(self.cell_ocr_texts[r])])
-            while len(self.cell_engine_texts) <= r:
-                self.cell_engine_texts.append([None] * len(row))
-            while len(self.cell_engine_texts[r]) < len(row):
-                self.cell_engine_texts[r].append(None)
-            while len(self.cell_grammar_texts) <= r:
-                self.cell_grammar_texts.append([None] * len(row))
-            while len(self.cell_grammar_texts[r]) < len(row):
-                self.cell_grammar_texts[r].append(None)
-            while len(self.cell_reviewed) <= r:
-                self.cell_reviewed.append([False] * len(row))
-            while len(self.cell_reviewed[r]) < len(row):
-                self.cell_reviewed[r].append(False)
-            while len(self.cell_edited) <= r:
-                self.cell_edited.append([False] * len(row))
-            while len(self.cell_edited[r]) < len(row):
-                self.cell_edited[r].append(False)
-        # Trim matrices if rows were shortened.
-        del self.cell_confidences[n_rows:]
-        for matrix in (
-            self.cell_ocr_texts,
-            self.cell_engine_texts,
-            self.cell_grammar_texts,
-            self.cell_reviewed,
-            self.cell_edited,
+        if n_rows == 0:
+            for name in (
+                "cell_confidences",
+                "cell_ocr_texts",
+                "cell_engine_texts",
+                "cell_grammar_texts",
+                "cell_reviewed",
+                "cell_edited",
+                "cell_boxes",
+                "cell_spans",
+                "cell_alignments",
+            ):
+                setattr(self, name, [])
+            return
+
+        lengths = [len(row) for row in self.rows]
+        is_empty = {name: not getattr(self, name) for name in (
+            "cell_confidences",
+            "cell_ocr_texts",
+            "cell_engine_texts",
+            "cell_grammar_texts",
+            "cell_reviewed",
+            "cell_edited",
+            "cell_boxes",
+            "cell_spans",
+            "cell_alignments",
+        )}
+
+        def _default(name: str, r: int, c: int) -> object:
+            if name == "cell_confidences":
+                return None
+            if name == "cell_ocr_texts":
+                return self.rows[r][c]
+            if name == "cell_engine_texts":
+                return None
+            if name == "cell_grammar_texts":
+                return None
+            if name == "cell_reviewed":
+                return False
+            if name == "cell_edited":
+                return False
+            if name == "cell_boxes":
+                return None
+            if name == "cell_spans":
+                return (1, 1)
+            if name == "cell_alignments":
+                return "left"
+            return None
+
+        for name in (
+            "cell_confidences",
+            "cell_ocr_texts",
+            "cell_engine_texts",
+            "cell_grammar_texts",
+            "cell_reviewed",
+            "cell_edited",
+            "cell_boxes",
+            "cell_spans",
+            "cell_alignments",
         ):
-            del matrix[n_rows:]
+            matrix = [] if is_empty[name] else getattr(self, name)
+            matrix = list(matrix[:n_rows])
             for r in range(n_rows):
-                del matrix[r][len(self.rows[r]) :]
+                row = list(matrix[r]) if r < len(matrix) else []
+                for c in range(len(row), lengths[r]):
+                    row.append(_default(name, r, c))
+                # Preserve explicit entries (including None covered cells),
+                # only trim columns beyond the row width.
+                del row[lengths[r] :]
+                if r < len(matrix):
+                    matrix[r] = row
+                else:
+                    matrix.append(row)
+            setattr(self, name, matrix)
 
 
 def _clean_cell_text(text: str) -> str:
@@ -155,6 +228,29 @@ def _cell_from_lines(cell_lines: list[OCRLine]) -> tuple[str, str, float | None]
         return "", raw, None
     avg, _low = confidence_stats(nonempty)
     return text, raw, float(avg)
+
+
+def _infer_cell_alignment(
+    cell_lines: list[OCRLine], bounds: tuple[float, float, float, float] | None
+) -> str:
+    """Estimate left/center/right alignment from text-box position in the cell."""
+    if not cell_lines or bounds is None:
+        return "left"
+    x0, _y0, x1, _y1 = bounds
+    cell_w = x1 - x0
+    if cell_w <= 0:
+        return "left"
+    left = min(line.box[0] for line in cell_lines)
+    right = max(line.box[2] for line in cell_lines)
+    text_w = right - left
+    center = (left + right) / 2.0
+    cell_center = (x0 + x1) / 2.0
+    if text_w <= cell_w * 0.6:
+        if abs(center - cell_center) <= max(6.0, cell_w * 0.08):
+            return "center"
+        if (x1 - right) <= max(8.0, cell_w * 0.12) and (left - x0) >= cell_w * 0.18:
+            return "right"
+    return "left"
 
 
 def _empty_cell_metadata() -> tuple[str, str, None, str | None, bool, bool]:
@@ -195,18 +291,9 @@ def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, flo
     return inter / (area_a + area_b - inter)
 
 
-def detect_table_grids(img_rgb: np.ndarray) -> list[TableGrid]:
-    """Detect bordered tables and return their row/column boundary coordinates."""
-    if img_rgb is None or img_rgb.size == 0:
-        return []
-    if img_rgb.ndim == 2:
-        gray = img_rgb
-    else:
-        gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+def _grid_line_masks(gray: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return morphological horizontal/vertical line masks for a table image."""
     h, w = gray.shape[:2]
-    if min(h, w) < 60:
-        return []
-
     blur = cv2.GaussianBlur(gray, (3, 3), 0)
     thresh = cv2.adaptiveThreshold(
         blur, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 10
@@ -219,7 +306,110 @@ def detect_table_grids(img_rgb: np.ndarray) -> list[TableGrid]:
     vertical = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, v_kernel, iterations=1)
     horizontal = cv2.dilate(horizontal, np.ones((1, 3), np.uint8), iterations=1)
     vertical = cv2.dilate(vertical, np.ones((3, 1), np.uint8), iterations=1)
+    return horizontal, vertical
 
+
+def _detect_grid_spans(gray: np.ndarray, grid: TableGrid) -> list[list[tuple[int, int]]]:
+    """Detect merged cells by finding missing internal separator segments.
+
+    Returns a matrix shaped (rows, cols) where each origin cell holds
+    (row_span, col_span) and each covered slot holds (0, 0). Only rectangular
+    merges are accepted; ambiguous L-shaped components fall back to 1x1 cells.
+    """
+    n_rows, n_cols = grid.n_rows, grid.n_cols
+    spans: list[list[tuple[int, int]]] = [[(1, 1) for _ in range(n_cols)] for _ in range(n_rows)]
+    if n_rows < 1 or n_cols < 1:
+        return spans
+    h_img, w_img = gray.shape[:2]
+    blur = cv2.GaussianBlur(gray, (3, 3), 0)
+    try:
+        ink = cv2.adaptiveThreshold(
+            blur, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 25, 10
+        )
+    except cv2.error:
+        return spans
+    tol = max(3, int(round(min(h_img, w_img) * 0.003)))
+
+    def _v_present(row: int, boundary_index: int) -> bool:
+        x = int(grid.xs[boundary_index])
+        y0, y1 = int(grid.ys[row]), int(grid.ys[row + 1])
+        margin = max(2, int((y1 - y0) * 0.2))
+        ya, yb = max(0, y0 + margin), min(h_img, y1 - margin)
+        xa, xb = max(0, x - tol), min(w_img, x + tol + 1)
+        if yb <= ya or xb <= xa:
+            return True
+        band = ink[ya:yb, xa:xb] > 0
+        return float(band.any(axis=1).mean()) >= 0.6
+
+    def _h_present(row_boundary: int, col: int) -> bool:
+        y = int(grid.ys[row_boundary])
+        x0, x1 = int(grid.xs[col]), int(grid.xs[col + 1])
+        margin = max(2, int((x1 - x0) * 0.2))
+        xa, xb = max(0, x0 + margin), min(w_img, x1 - margin)
+        ya, yb = max(0, y - tol), min(h_img, y + tol + 1)
+        if xb <= xa or yb <= ya:
+            return True
+        band = ink[ya:yb, xa:xb] > 0
+        return float(band.any(axis=0).mean()) >= 0.6
+
+    parent = list(range(n_rows * n_cols))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for r in range(n_rows):
+        for c in range(n_cols):
+            idx = r * n_cols + c
+            if c + 1 < n_cols and not _v_present(r, c + 1):
+                union(idx, idx + 1)
+            if r + 1 < n_rows and not _h_present(r + 1, c):
+                union(idx, idx + n_cols)
+
+    components: dict[int, list[tuple[int, int]]] = {}
+    for r in range(n_rows):
+        for c in range(n_cols):
+            components.setdefault(find(r * n_cols + c), []).append((r, c))
+
+    for cells in components.values():
+        if len(cells) <= 1:
+            continue
+        rs = [r for r, _c in cells]
+        cs = [c for _r, c in cells]
+        r0, r1, c0, c1 = min(rs), max(rs), min(cs), max(cs)
+        rect_cells = {(r, c) for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)}
+        if rect_cells != set(cells):
+            logger.debug("Ignoring non-rectangular merged cell component at %s", (r0, c0))
+            continue
+        r_span, c_span = r1 - r0 + 1, c1 - c0 + 1
+        for r, c in cells:
+            if (r, c) == (r0, c0):
+                spans[r][c] = (r_span, c_span)
+            else:
+                spans[r][c] = (0, 0)
+    return spans
+
+
+def detect_table_grids(img_rgb: np.ndarray) -> list[TableGrid]:
+    """Detect bordered tables and return their row/column boundary coordinates."""
+    if img_rgb is None or img_rgb.size == 0:
+        return []
+    if img_rgb.ndim == 2:
+        gray = img_rgb
+    else:
+        gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape[:2]
+    if min(h, w) < 60:
+        return []
+
+    horizontal, vertical = _grid_line_masks(gray)
     intersections = cv2.bitwise_and(horizontal, vertical)
     intersections = cv2.dilate(intersections, np.ones((3, 3), np.uint8), iterations=1)
     count, _labels, stats, centroids = cv2.connectedComponentsWithStats(intersections, connectivity=8)
@@ -275,11 +465,18 @@ def detect_table_grids(img_rgb: np.ndarray) -> list[TableGrid]:
 
 
 def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
-    """OCR every cell of a bordered table separately."""
+    """OCR every cell of a bordered table separately.
+
+    Empty cells and empty rows inside the detected grid are preserved so table
+    structure is not silently discarded. Merged cells (missing internal
+    separators) are OCR'd once over the merged region and stored as spans.
+    """
     if grid.n_rows * grid.n_cols > MAX_GRID_CELLS:
         raise ValueError("Table has too many cells for OCR.")
     height, width = img_rgb.shape[:2]
     inset = 4
+    gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY) if img_rgb.ndim == 3 else img_rgb
+    spans = _detect_grid_spans(gray, grid)
     rows: list[list[str]] = []
     confidences: list[list[float | None]] = []
     ocr_texts: list[list[str]] = []
@@ -287,6 +484,8 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
     grammar_texts: list[list[str | None]] = []
     reviewed: list[list[bool]] = []
     edited: list[list[bool]] = []
+    boxes: list[list[tuple[float, float, float, float] | None]] = []
+    alignments: list[list[str]] = []
     all_lines: list[OCRLine] = []
     for r in range(grid.n_rows):
         row_values: list[str] = []
@@ -296,11 +495,35 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
         row_grammar: list[str | None] = []
         row_reviewed: list[bool] = []
         row_edited: list[bool] = []
+        row_boxes: list[tuple[float, float, float, float] | None] = []
+        row_align: list[str] = []
         for c in range(grid.n_cols):
+            row_span, col_span = spans[r][c]
+            if row_span == 0 or col_span == 0:
+                # Slot covered by a merged origin cell.
+                row_values.append("")
+                row_conf.append(None)
+                row_ocr.append("")
+                row_engine.append("")
+                row_grammar.append(None)
+                row_reviewed.append(False)
+                row_edited.append(False)
+                row_boxes.append(None)
+                row_align.append("left")
+                continue
+            c_end = min(grid.n_cols - 1, c + col_span - 1)
+            r_end = min(grid.n_rows - 1, r + row_span - 1)
+            cell_bounds = (
+                float(grid.xs[c]),
+                float(grid.ys[r]),
+                float(grid.xs[c_end + 1]),
+                float(grid.ys[r_end + 1]),
+            )
+            row_boxes.append(cell_bounds)
             x0 = max(0, int(grid.xs[c] + inset))
-            x1 = min(width, int(grid.xs[c + 1] - inset))
+            x1 = min(width, int(grid.xs[c_end + 1] - inset))
             y0 = max(0, int(grid.ys[r] + inset))
-            y1 = min(height, int(grid.ys[r + 1] - inset))
+            y1 = min(height, int(grid.ys[r_end + 1] - inset))
             if x1 - x0 < 4 or y1 - y0 < 4:
                 row_values.append("")
                 row_conf.append(None)
@@ -309,10 +532,11 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
                 row_grammar.append(None)
                 row_reviewed.append(False)
                 row_edited.append(False)
+                row_align.append("left")
                 continue
             crop = img_rgb[y0:y1, x0:x1]
-            gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
-            if float(gray.mean()) > 248.0 and float(gray.std()) < 4.0:
+            crop_gray = crop if crop.ndim == 2 else cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+            if float(crop_gray.mean()) > 248.0 and float(crop_gray.std()) < 4.0:
                 row_values.append("")
                 row_conf.append(None)
                 row_ocr.append("")
@@ -320,11 +544,28 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
                 row_grammar.append(None)
                 row_reviewed.append(False)
                 row_edited.append(False)
+                row_align.append("left")
                 continue
             prepared = enhance_cell(crop)
             cell_lines = ocr_manager.recognize(prepared)
-            all_lines.extend(cell_lines)
-            text, raw, conf = _cell_from_lines(cell_lines)
+            # Shift crop-local OCR boxes into full-image coordinates so region
+            # overlays/review coordinates are meaningful across the page.
+            shifted = [
+                OCRLine(
+                    text=line.text,
+                    confidence=float(line.confidence),
+                    box=(
+                        float(line.box[0] + x0),
+                        float(line.box[1] + y0),
+                        float(line.box[2] + x0),
+                        float(line.box[3] + y0),
+                    ),
+                    raw_text=line.raw_text,
+                )
+                for line in cell_lines
+            ]
+            all_lines.extend(shifted)
+            text, raw, conf = _cell_from_lines(shifted)
             row_values.append(text)
             row_conf.append(conf)
             row_ocr.append(text)
@@ -332,6 +573,7 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
             row_grammar.append(None)
             row_reviewed.append(False)
             row_edited.append(False)
+            row_align.append(_infer_cell_alignment(shifted, cell_bounds))
         rows.append(row_values)
         confidences.append(row_conf)
         ocr_texts.append(row_ocr)
@@ -339,16 +581,10 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
         grammar_texts.append(row_grammar)
         reviewed.append(row_reviewed)
         edited.append(row_edited)
-    while rows and all(not cell.strip() for cell in rows[-1]):
-        rows.pop()
-        confidences.pop()
-        ocr_texts.pop()
-        engine_texts.pop()
-        grammar_texts.pop()
-        reviewed.pop()
-        edited.pop()
-    if not rows:
-        rows = []
+        boxes.append(row_boxes)
+        alignments.append(row_align)
+    # Do not trim trailing empty rows/cells: blank rows are part of the table
+    # structure (e.g. paper forms and maintenance registers).
     return ExtractedTable(
         rows=rows,
         lines=all_lines,
@@ -360,6 +596,9 @@ def extract_grid_table(img_rgb: np.ndarray, grid: TableGrid) -> ExtractedTable:
         cell_grammar_texts=grammar_texts,
         cell_reviewed=reviewed,
         cell_edited=edited,
+        cell_boxes=boxes,
+        cell_spans=spans,
+        cell_alignments=alignments,
     )
 
 
@@ -404,6 +643,9 @@ def table_from_ocr_lines(lines: list[OCRLine]) -> ExtractedTable | None:
     grammar_matrix: list[list[str | None]] = []
     reviewed_matrix: list[list[bool]] = []
     edited_matrix: list[list[bool]] = []
+    box_matrix: list[list[tuple[float, float, float, float] | None]] = []
+    span_matrix: list[list[tuple[int, int] | None]] = []
+    align_matrix: list[list[str]] = []
     for group in row_groups:
         cells: list[list[OCRLine]] = [[] for _ in col_centers]
         for line in group:
@@ -416,6 +658,9 @@ def table_from_ocr_lines(lines: list[OCRLine]) -> ExtractedTable | None:
         row_grammar: list[str | None] = []
         row_reviewed: list[bool] = []
         row_edited: list[bool] = []
+        row_boxes: list[tuple[float, float, float, float] | None] = []
+        row_spans: list[tuple[int, int] | None] = []
+        row_align: list[str] = []
         for col_lines in cells:
             text, raw, conf = _cell_from_lines(col_lines)
             row_values.append(text)
@@ -425,6 +670,19 @@ def table_from_ocr_lines(lines: list[OCRLine]) -> ExtractedTable | None:
             row_grammar.append(None)
             row_reviewed.append(False)
             row_edited.append(False)
+            row_spans.append((1, 1))
+            row_align.append("left")
+            if col_lines:
+                row_boxes.append(
+                    (
+                        min(line.box[0] for line in col_lines),
+                        min(line.box[1] for line in col_lines),
+                        max(line.box[2] for line in col_lines),
+                        max(line.box[3] for line in col_lines),
+                    )
+                )
+            else:
+                row_boxes.append(None)
         if any(value.strip() for value in row_values):
             matrix.append(row_values)
             conf_matrix.append(row_conf)
@@ -433,6 +691,9 @@ def table_from_ocr_lines(lines: list[OCRLine]) -> ExtractedTable | None:
             grammar_matrix.append(row_grammar)
             reviewed_matrix.append(row_reviewed)
             edited_matrix.append(row_edited)
+            box_matrix.append(row_boxes)
+            span_matrix.append(row_spans)
+            align_matrix.append(row_align)
     if len(matrix) < 2:
         return None
 
@@ -467,7 +728,17 @@ def table_from_ocr_lines(lines: list[OCRLine]) -> ExtractedTable | None:
     while matrix and all(not row[-1].strip() for row in matrix):
         for row in matrix:
             row.pop()
-        for mat in (conf_matrix, ocr_matrix, engine_matrix, grammar_matrix, reviewed_matrix, edited_matrix):
+        for mat in (
+            conf_matrix,
+            ocr_matrix,
+            engine_matrix,
+            grammar_matrix,
+            reviewed_matrix,
+            edited_matrix,
+            box_matrix,
+            span_matrix,
+            align_matrix,
+        ):
             for row in mat:
                 row.pop()
         if not matrix[0]:
@@ -487,4 +758,7 @@ def table_from_ocr_lines(lines: list[OCRLine]) -> ExtractedTable | None:
         cell_grammar_texts=grammar_matrix,
         cell_reviewed=reviewed_matrix,
         cell_edited=edited_matrix,
+        cell_boxes=box_matrix,
+        cell_spans=span_matrix,
+        cell_alignments=align_matrix,
     )

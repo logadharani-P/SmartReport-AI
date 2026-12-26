@@ -102,6 +102,9 @@ export function OCRReviewPanel({
   const correctedBlocks = (metadata.blocks ?? []).filter((block) => block.corrected || (block.ocr_text && block.ocr_text !== block.text));
   const pre = metadata.preprocessing ?? {};
   const review = metadata.review ?? {};
+  const layoutElements = metadata.layout_elements ?? [];
+  const detectedSpecial = layoutElements.filter((el) => ["signature", "handwriting_region", "non_text"].includes(el.kind));
+  const searchablePdfUrl = `/api/converter/ocr-searchable-pdf/${conversion.id}`;
 
   async function handleSave() {
     if (!conversion || edits.length === 0 || saving) return;
@@ -161,7 +164,19 @@ export function OCRReviewPanel({
         {typeof pre.skew_angle === "number" && Math.abs(pre.skew_angle) >= 0.01 && (
           <span className="badge badge-slate">Deskew {pre.skew_angle}°</span>
         )}
+        {Boolean(pre.perspective_corrected) && (
+          <span className="badge badge-blue">Perspective corrected</span>
+        )}
+        {Boolean(pre.perspective && (pre.perspective as { detected?: boolean }).detected) && (
+          <span className="badge badge-slate">Page boundary detected</span>
+        )}
       </div>
+
+      <p className="mb-4 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+        <span className="font-semibold text-slate-700">About confidence:</span>{" "}
+        {metadata.confidence_note ??
+          "Scores are self-reported by the OCR engine per region/cell; they are not measured recognition accuracy and are never increased by manual edits."}
+      </p>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-50/60">
@@ -203,6 +218,17 @@ export function OCRReviewPanel({
             then save to regenerate the downloadable output. The original OCR text is kept separately and confidence scores
             are never increased by edits.
           </p>
+          <p className="mt-2">
+            Automatic grammar correction skips low-confidence cells/blocks and protected numeric, date, identifier, unit and
+            proper-noun tokens. Review flagged cells against the preserved original image before relying on the output.
+          </p>
+          <a
+            href={searchablePdfUrl}
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-brand-700 shadow-sm hover:border-brand-300"
+            title="Original image with an invisible OCR text layer. Searchable/selectable, but NOT an editable document."
+          >
+            Download searchable PDF (text layer only, not editable)
+          </a>
           <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5">
             <div>
               <dt className="text-[11px] text-slate-400">Original size</dt>
@@ -267,16 +293,29 @@ export function OCRReviewPanel({
                     {table.rows.map((row, rIdx) => (
                       <tr key={rIdx}>
                         {row.map((cell, cIdx) => {
+                          if (cell.covered_by_merge) return null;
                           const key = cellKey(table.index, rIdx, cIdx);
                           const value = drafts[key] ?? cell.text;
                           const dirty = changedKeys.has(key);
                           const displayConf = cell.confidence;
+                          const rowSpan = cell.row_span && cell.row_span > 1 ? cell.row_span : undefined;
+                          const colSpan = cell.col_span && cell.col_span > 1 ? cell.col_span : undefined;
                           return (
                             <td
                               key={cIdx}
+                              rowSpan={rowSpan}
+                              colSpan={colSpan}
                               className={`min-w-[170px] border border-slate-200 p-2 align-top ${
                                 cell.low_confidence ? "bg-rose-50/70" : "bg-white"
                               }`}
+                              title={
+                                cell.bbox
+                                  ? `Cell row ${(cell.row_index ?? rIdx) + 1}, column ${(cell.column_index ?? cIdx) + 1}` +
+                                    `${cell.alignment ? ` · ${cell.alignment} aligned` : ""}` +
+                                    `${cell.merged ? ` · merged ${cell.row_span ?? 1}×${cell.col_span ?? 1}` : ""}` +
+                                    ` · box [${cell.bbox.map((n) => Math.round(n)).join(", ")}]`
+                                  : undefined
+                              }
                             >
                               <div className="mb-1 flex flex-wrap items-center gap-1">
                                 <span className={`badge ${confidenceTone(displayConf, cell.low_confidence)}`}>
@@ -284,6 +323,14 @@ export function OCRReviewPanel({
                                   {confidenceTone(displayConf, false) === "badge-slate" ? "Empty" : percent(displayConf)}
                                   {cell.low_confidence ? " · review" : ""}
                                 </span>
+                                {(cell.merged || rowSpan || colSpan) && (
+                                  <span className="badge badge-slate">
+                                    Merged {cell.row_span ?? 1}×{cell.col_span ?? 1}
+                                  </span>
+                                )}
+                                {cell.alignment && cell.alignment !== "left" && (
+                                  <span className="badge badge-slate">{cell.alignment}</span>
+                                )}
                                 {cell.grammar_text && cell.grammar_text !== cell.ocr_text && (
                                   <span className="badge badge-purple">
                                     <Wand2 className="h-3 w-3" />
@@ -314,6 +361,11 @@ export function OCRReviewPanel({
                                   cell.low_confidence ? "border-rose-300 bg-white" : "border-slate-200 bg-white"
                                 }`}
                               />
+                              {cell.grammar_text && cell.grammar_text !== cell.ocr_text && cell.grammar_text === cell.text && (
+                                <p className="mt-1 rounded-md bg-purple-50 px-1.5 py-1 text-[10px] leading-snug text-purple-700">
+                                  AI grammar suggestion applied; original OCR below.
+                                </p>
+                              )}
                               {value !== cell.ocr_text && (
                                 <p className="mt-1 rounded-md bg-slate-100 px-1.5 py-1 text-[11px] leading-snug text-slate-600">
                                   <span className="font-semibold text-slate-500">Original OCR:</span> {cellOriginal(cell)}
@@ -334,6 +386,44 @@ export function OCRReviewPanel({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {detectedSpecial.length > 0 && (
+        <div className="mt-5 rounded-2xl border border-slate-200">
+          <div className="border-b border-slate-200 bg-slate-50/70 px-3.5 py-3">
+            <p className="text-sm font-bold text-ink">Detected signature / handwriting / non-text areas</p>
+            <p className="text-[11px] text-slate-500">
+              Detected by conservative image-region heuristics for layout preservation. This is not handwriting recognition:
+              text in these areas should be checked against the original image.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {detectedSpecial.map((el) => (
+              <div key={el.id ?? `${el.kind}-${el.bbox.join("-")}`} className="flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-xs">
+                <span
+                  className={`badge ${
+                    el.kind === "signature"
+                      ? "badge-purple"
+                      : el.kind === "handwriting_region"
+                        ? "badge-orange"
+                        : "badge-slate"
+                  }`}
+                >
+                  {el.kind === "signature"
+                    ? "Signature area"
+                    : el.kind === "handwriting_region"
+                      ? "Unlabelled / handwriting-like area"
+                      : "Non-text region"}
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  box [{el.bbox.map((n) => Math.round(n)).join(", ")}]
+                  {el.method ? ` · ${el.method.replaceAll("_", " ")}` : ""}
+                </span>
+                {el.note && <span className="text-[11px] text-slate-400">{el.note}</span>}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

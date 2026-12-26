@@ -327,20 +327,26 @@ for _src in IMAGE_INPUTS:
         _src, "pdf", "pillow", "Pillow", "image_to_pdf",
         layout="preserved", editable=False,
         limitations=(
-            "The image is embedded as a single PDF page; it remains a raster image (no OCR).",
+            "This is an original-image PDF: the image is embedded as a single raster PDF page with no text layer (not searchable and not editable).",
+            "A searchable PDF with an invisible OCR text layer can be downloaded separately from the OCR review panel after an OCR conversion; it is still not editable.",
             "EXIF orientation is applied before embedding.",
             "Only the first frame of a multi-page TIFF is embedded.",
         ),
     )
 
 _OCR_LOW_CONF = "Low-confidence OCR text may require manual review; a warning is shown when confidence is low."
+_OCR_HANDWRITING = (
+    "Handwriting is not reliably recognised by the bundled RapidOCR printed-text model. "
+    "Handwritten/signature regions are flagged as heuristic layout regions for manual review, not transcribed as fact."
+)
 for _src in IMAGE_INPUTS:
     _add(
         _src, "docx", "ocr", "PaddleOCR/RapidOCR + python-docx", "image_to_docx",
         ocr=True, grammar=True, layout="approximate", editable=True,
         limitations=(
-            "Text is reconstructed from OCR; fonts, exact positions and graphics are approximated.",
+            "Headings, paragraphs, grid tables (including merged/empty cells, borders and relative column widths) and detected signature areas are reconstructed in Word; exact fonts, positions and graphics are approximated.",
             "Tables detected by grid-line analysis are inserted as real Word tables.",
+            _OCR_HANDWRITING,
             _OCR_LOW_CONF,
         ),
     )
@@ -349,6 +355,7 @@ for _src in IMAGE_INPUTS:
         ocr=True, grammar=True, layout="not_applicable", editable=True,
         limitations=(
             "Text is reconstructed from OCR in reading order; layout is not preserved.",
+            _OCR_HANDWRITING,
             _OCR_LOW_CONF,
         ),
     )
@@ -357,6 +364,7 @@ for _src in IMAGE_INPUTS:
         ocr=True, grammar=True, layout="approximate", editable=True,
         limitations=(
             "Editable slides are generated from OCR text; the original visual layout is not preserved.",
+            _OCR_HANDWRITING,
             _OCR_LOW_CONF,
         ),
     )
@@ -365,7 +373,9 @@ for _src in IMAGE_INPUTS:
         ocr=True, grammar=True, layout="approximate", editable=True,
         limitations=(
             "Only table structures (grid lines or clearly aligned columns) are exported as real spreadsheet cells; the image is never embedded.",
+            "Detected merged cells, empty rows/cells, borders, alignment and row/column dimensions are preserved; text stays in its detected column.",
             "If no table is detected the conversion fails with an explanation.",
+            _OCR_HANDWRITING,
             _OCR_LOW_CONF,
         ),
     )

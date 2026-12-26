@@ -1,6 +1,10 @@
 """Universal Document Converter endpoints."""
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
+
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -13,6 +17,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -269,6 +274,57 @@ def ocr_source_image(
         media_type=normalize_mime_type(media_type) or media_type,
         filename=filename,
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.get("/ocr-searchable-pdf/{conversion_id}")
+def ocr_searchable_pdf(
+    conversion_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Download a searchable PDF (original image + invisible OCR text layer).
+
+    This is NOT an editable PDF: the page stays an image and only its text layer
+    is searchable/selectable. DOCX/XLSX/TXT outputs are the editable versions.
+    """
+    from app.ocr.searchable_pdf import build_searchable_pdf
+
+    conv = db.get(ConversionHistory, conversion_id)
+    if conv is None or conv.user_id != current_user.id or conv.status != "completed":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversion not found.")
+    metadata = conv.ocr_metadata if isinstance(conv.ocr_metadata, dict) else None
+    if not metadata:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This conversion has no OCR metadata for a searchable PDF.",
+        )
+    try:
+        source_path, _source_name = conversion_service.get_ocr_source_image(
+            db, current_user.id, conversion_id
+        )
+    except ConversionError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    fd, temp_name = tempfile.mkstemp(prefix="smartreport_searchable_", suffix=".pdf")
+    os.close(fd)
+    dest_path = Path(temp_name)
+    try:
+        build_searchable_pdf(metadata, source_path, dest_path)
+    except ConversionError as exc:
+        dest_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    stem = Path(conv.original_filename or "document").stem
+    return FileResponse(
+        dest_path,
+        media_type="application/pdf",
+        filename=f"{stem}_searchable.pdf",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-SmartReport-PDF-Type": "searchable-text-layer",
+            "X-SmartReport-Editable": "false",
+        },
+        background=BackgroundTask(lambda: dest_path.unlink(missing_ok=True)),
     )
 
 

@@ -390,28 +390,87 @@ _URL_RE = re.compile(r"^(https?://|www\.)\S+$", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"^[+-]?[\d\s.,%$€£¥()]+$")
 _DATE_RE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
 _TOKEN_STRIP = ".,;:!?()[]{}\"'“”‘’"
+# Common technical units/measurement abbreviations. Standalone unit tokens are
+# preserved verbatim so grammar rewriting cannot swap or expand them. Matched
+# case-insensitively, but ambiguous one/two-letter English words are excluded
+# unless uppercase or attached to a number (numbers are already protected).
+_UNIT_TOKENS = frozenset(
+    {
+        "kg", "mg", "km", "cm", "mm", "ml", "kw", "kwh", "kva", "mw", "hp",
+        "rpm", "hz", "khz", "mhz", "psi", "kpa", "mpa", "pa", "bar", "degc",
+        "degf", "°c", "°f", "°", "n", "nm", "nm3", "m3", "m2", "lpm", "gpm",
+        "ppm", "ph", "volt", "volts", "amp", "amps", "watt", "watts", "ohm",
+        "ohms", "liter", "liters", "litre", "litres", "meter", "meters",
+        "metre", "metres", "kilogram", "kilograms", "second", "seconds",
+        "minute", "minutes", "hour", "hours",
+    }
+)
+_UNIT_RE = re.compile(
+    r"^(?:[a-zA-Z]{1,4}[/·.\-]?[a-zA-Z0-9]{0,4}|[mµu]?[gLmsK]|°[CF])$"
+)
 
 
 def protected_tokens(text: str) -> list[str]:
-    """Extract data tokens that grammar correction must preserve verbatim.
+    """Extract tokens that grammar correction must preserve verbatim.
 
     Covers numbers, dates, alphanumeric identifiers, formulas (tokens starting
-    with '='), emails and URLs. Comparison uses sorted multisets so word-order
-    corrections are still allowed while any changed/removed/added data token
-    rejects the model's rewrite for that segment.
+    with '='), emails, URLs, all-caps acronyms/labels, camelCase tokens,
+    non-sentence-initial capitalised words (company/proper nouns), and
+    technical unit symbols/measurements. Comparison uses sorted multisets so
+    word-order corrections are still allowed while any changed/removed/added
+    protected token rejects the model's rewrite for that segment.
     """
     tokens: list[str] = []
-    for raw in (text or "").split():
-        candidate = raw.strip(_TOKEN_STRIP)
+    raw_parts = (text or "").split()
+    candidates = [raw.strip(_TOKEN_STRIP) for raw in raw_parts]
+    prev_ended_sentence = True
+    prev_capitalised = False
+    for idx, raw in enumerate(raw_parts):
+        candidate = candidates[idx]
         if not candidate:
+            prev_capitalised = False
+            prev_ended_sentence = raw.endswith(tuple(".!?:;"))
             continue
+        is_protected = False
         if (
             candidate.startswith("=")
             or _EMAIL_RE.match(candidate)
             or _URL_RE.match(candidate)
             or any(ch.isdigit() for ch in candidate)
         ):
+            is_protected = True
+        elif re.search(r"[A-Za-z]", candidate):
+            # All-caps acronyms/labels/units (>=2 chars).
+            if len(candidate) >= 2 and candidate.isupper():
+                is_protected = True
+            # camelCase / mixed internal capitals (brands, equipment codes).
+            elif any(ch.isupper() for ch in candidate[1:]):
+                is_protected = True
+            # Unit symbols and measurement abbreviations.
+            elif candidate.lower() in _UNIT_TOKENS:
+                is_protected = True
+            elif candidate[0].isupper():
+                # Capitalised words inside a sentence (or following another
+                # capitalised word) are treated as proper nouns/company names.
+                # A sentence-initial capitalised word that is followed by
+                # another capitalised word is also part of a proper-name
+                # sequence (e.g. "Shree Renga Polymers ...").
+                next_candidate = next((c for c in candidates[idx + 1 :] if c), "")
+                first_of_name_sequence = bool(
+                    next_candidate
+                    and next_candidate[0].isupper()
+                    and re.search(r"[A-Za-z]", next_candidate)
+                )
+                if (
+                    (not prev_ended_sentence)
+                    or prev_capitalised
+                    or first_of_name_sequence
+                ):
+                    is_protected = True
+        if is_protected:
             tokens.append(candidate)
+        prev_capitalised = bool(candidate) and candidate[0].isupper()
+        prev_ended_sentence = raw.endswith(tuple(".!?:;"))
     return sorted(tokens)
 
 

@@ -22,7 +22,12 @@ from app.converters.common import ConversionError
 logger = logging.getLogger("smartreport.ocr")
 
 # Maximum side used for the quick OCR probes that choose orientation/strategy.
-_PROBE_MAX_SIDE = 640
+_PROBE_MAX_SIDE = 512
+
+# Page-boundary/perspective detection is deliberately conservative: it only
+# rewrites the image when a clearly visible page sits on a darker background
+# with a non-rectangular quadrilateral boundary. Full-frame scans are skipped.
+_PAGE_DETECT_MAX_SIDE = 1000
 
 
 def load_image_rgb(path: Path) -> np.ndarray:
@@ -49,6 +54,155 @@ def _to_gray(img_rgb: np.ndarray) -> np.ndarray:
     if img_rgb.ndim == 2:
         return img_rgb
     return cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+
+
+def _as_homography(matrix: Any) -> np.ndarray | None:
+    if matrix is None:
+        return None
+    arr = np.asarray(matrix, dtype=np.float64)
+    if arr.shape == (2, 3):
+        arr = np.vstack([arr, [0.0, 0.0, 1.0]])
+    return arr
+
+
+def _order_quad(points: np.ndarray) -> np.ndarray:
+    """Order four corners as top-left, top-right, bottom-right, bottom-left."""
+    pts = np.asarray(points, dtype=np.float32).reshape(4, 2)
+    sums = pts.sum(axis=1)
+    diffs = np.diff(pts, axis=1).reshape(-1)
+    ordered = np.zeros((4, 2), dtype=np.float32)
+    ordered[0] = pts[int(np.argmin(sums))]
+    ordered[2] = pts[int(np.argmax(sums))]
+    ordered[1] = pts[int(np.argmin(diffs))]
+    ordered[3] = pts[int(np.argmax(diffs))]
+    return ordered
+
+
+def _detect_page_quad(img_rgb: np.ndarray) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """Detect a visible light page quadrilateral on a darker border/background.
+
+    Returns ``(quad, info)`` where quad is ordered TL, TR, BR, BL in original
+    image coordinates, or ``None`` when no reliable page boundary is visible.
+    """
+    gray = _to_gray(img_rgb)
+    h, w = gray.shape[:2]
+    info: dict[str, Any] = {"detected": False, "corrected": False, "reason": "not_evaluated"}
+    if min(h, w) < 200:
+        info["reason"] = "image_too_small"
+        return None, info
+    scale = min(1.0, _PAGE_DETECT_MAX_SIDE / float(max(h, w)))
+    sw, sh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else gray
+
+    # A page photograph needs a visible darker background around the page.
+    border = np.concatenate(
+        [small[: max(2, sh // 50), :].ravel(), small[-max(2, sh // 50) :, :].ravel(),
+         small[:, : max(2, sw // 50)].ravel(), small[:, -max(2, sw // 50) :].ravel()]
+    )
+    border_mean = float(border.mean()) if border.size else 0.0
+    center = small[sh // 4 : (3 * sh) // 4, sw // 4 : (3 * sw) // 4]
+    center_median = float(np.median(center)) if center.size else border_mean
+    if center_median < 170.0 or border_mean > center_median - 20.0:
+        info["reason"] = "no_separating_background"
+        info["border_mean"] = round(border_mean, 1)
+        info["page_median"] = round(center_median, 1)
+        return None, info
+
+    blur = cv2.GaussianBlur(small, (5, 5), 0)
+    try:
+        _thr, binary = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    except cv2.error:
+        info["reason"] = "threshold_failed"
+        return None, info
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
+    closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=2)
+    contours, _hierarchy = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        info["reason"] = "no_contour"
+        return None, info
+    contour = max(contours, key=cv2.contourArea)
+    area = float(cv2.contourArea(contour))
+    area_ratio = area / float(sw * sh)
+    info["area_ratio"] = round(area_ratio, 3)
+    if area_ratio < 0.15 or area_ratio > 0.93:
+        info["reason"] = "page_fills_frame_or_too_small"
+        return None, info
+    x, y, cw, ch = cv2.boundingRect(contour)
+    if x <= 1 and y <= 1 and x + cw >= sw - 1 and y + ch >= sh - 1:
+        info["reason"] = "page_fills_frame"
+        return None, info
+
+    perimeter = cv2.arcLength(contour, True)
+    approx = None
+    for epsilon in (0.015, 0.02, 0.03, 0.045):
+        candidate = cv2.approxPolyDP(contour, epsilon * perimeter, True)
+        if len(candidate) == 4 and cv2.isContourConvex(candidate):
+            approx = candidate
+            break
+    if approx is None:
+        info["reason"] = "not_quadrilateral"
+        return None, info
+
+    quad = _order_quad(approx.reshape(4, 2) / max(scale, 1e-6))
+    tl, tr, br, bl = quad
+    top_w = float(np.linalg.norm(tr - tl))
+    bottom_w = float(np.linalg.norm(br - bl))
+    left_h = float(np.linalg.norm(bl - tl))
+    right_h = float(np.linalg.norm(br - tr))
+    if min(top_w, bottom_w, left_h, right_h) < 150.0:
+        info["reason"] = "page_too_small"
+        return None, info
+    aspect = max(top_w, bottom_w) / max(1.0, max(left_h, right_h))
+    if aspect < 0.25 or aspect > 4.0:
+        info["reason"] = "implausible_aspect"
+        return None, info
+    # Only resample when the boundary actually shows perspective/tilt.
+    deviation = max(
+        abs(float(tl[1] - tr[1])),
+        abs(float(bl[1] - br[1])),
+        abs(float(tl[0] - bl[0])),
+        abs(float(tr[0] - br[0])),
+    ) / max(top_w, bottom_w, left_h, right_h)
+    info["corner_deviation"] = round(float(deviation), 4)
+    if deviation < 0.008:
+        info["reason"] = "already_rectangular"
+        return None, info
+    info["detected"] = True
+    info["reason"] = "ok"
+    return quad, info
+
+
+def _correct_perspective(
+    img_rgb: np.ndarray, quad: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Warp a detected page quad to a fronto-parallel rectangle.
+
+    Returns ``(rectified_rgb, homography)`` where homography is a 3x3 matrix
+    mapping original pixel coordinates into rectified page coordinates.
+    """
+    tl, tr, br, bl = [np.asarray(p, dtype=np.float32) for p in quad]
+    width = max(float(np.linalg.norm(tr - tl)), float(np.linalg.norm(br - bl)))
+    height = max(float(np.linalg.norm(bl - tl)), float(np.linalg.norm(br - tr)))
+    out_w, out_h = int(round(width)), int(round(height))
+    max_side = 3200
+    if max(out_w, out_h) > max_side:
+        s = max_side / float(max(out_w, out_h))
+        out_w, out_h = max(1, int(round(out_w * s))), max(1, int(round(out_h * s)))
+    dst = np.array(
+        [[0.0, 0.0], [out_w - 1.0, 0.0], [out_w - 1.0, out_h - 1.0], [0.0, out_h - 1.0]],
+        dtype=np.float32,
+    )
+    src = np.array([tl, tr, br, bl], dtype=np.float32)
+    homography = cv2.getPerspectiveTransform(src, dst)
+    rectified = cv2.warpPerspective(
+        img_rgb,
+        homography,
+        (out_w, out_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(255, 255, 255),
+    )
+    return rectified, homography
 
 
 def _estimate_skew_angle(gray: np.ndarray) -> float:
@@ -202,10 +356,15 @@ class PreparedImage:
     def map_point_to_original(self, x: float, y: float) -> tuple[float, float]:
         if self.inverse_matrix is None:
             return float(x), float(y)
-        m = self.inverse_matrix
-        ox = float(m[0, 0] * x + m[0, 1] * y + m[0, 2])
-        oy = float(m[1, 0] * x + m[1, 1] * y + m[1, 2])
-        return ox, oy
+        homography = _as_homography(self.inverse_matrix)
+        if homography is None:
+            return float(x), float(y)
+        ox = float(homography[0, 0] * x + homography[0, 1] * y + homography[0, 2])
+        oy = float(homography[1, 0] * x + homography[1, 1] * y + homography[1, 2])
+        denom = float(homography[2, 0] * x + homography[2, 1] * y + homography[2, 2])
+        if abs(denom) < 1e-9:
+            return float(x), float(y)
+        return ox / denom, oy / denom
 
     def map_box_to_original(self, box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
         x0, y0, x1, y1 = box
@@ -346,8 +505,7 @@ def _detect_orientation(img_rgb: np.ndarray) -> tuple[int, dict[str, Any]]:
     candidates = (0, 180) if axis == 0 else (90, 270)
     probe_base = _downscale_for_probe(img_rgb)
     results: dict[str, dict[str, Any]] = {}
-    best_angle = candidates[0]
-    best_value = -1e9
+    probe_scores: list[tuple[int, dict[str, Any]]] = []
     for angle in candidates:
         rotated = _rotate_orientation(probe_base, angle)
         try:
@@ -356,9 +514,20 @@ def _detect_orientation(img_rgb: np.ndarray) -> tuple[int, dict[str, Any]]:
             lines = []
         info = _probe_score(lines)
         results[str(angle)] = info
-        if info["value"] > best_value:
-            best_value = info["value"]
-            best_angle = angle
+        probe_scores.append((angle, info))
+    # Keep the canonical axis orientation unless the alternate direction is
+    # clearly better. Angle-classifying OCR engines can read upside-down short
+    # text with near-identical confidence, so a near tie must not rotate the
+    # page (doing so would reverse table row order and layout coordinates).
+    first_angle, first_info = probe_scores[0]
+    best_angle = first_angle
+    best_value = float(first_info.get("value", -1e9))
+    if len(probe_scores) > 1:
+        other_angle, other_info = probe_scores[1]
+        other_value = float(other_info.get("value", -1e9))
+        if other_value - best_value > 0.015:
+            best_angle = other_angle
+            best_value = other_value
     return best_angle, {"axis": axis, "scores": results, "chosen": best_angle}
 
 
@@ -427,14 +596,36 @@ def prepare_image_for_ocr(img_rgb: np.ndarray) -> PreparedImage:
     if h < 10 or w < 10:
         raise ConversionError("The image is too small to contain readable text.")
     original_rgb = img_rgb.copy()
+    original_h, original_w = original_rgb.shape[:2]
     timings: dict[str, float] = {}
 
+    # Detect a photographed page boundary and correct perspective before any
+    # OCR probe. Full-frame scans/images are left untouched (identity transform).
     t0 = time.perf_counter()
-    orientation_angle, orientation_info = _detect_orientation(img_rgb)
+    page_quad, page_info = _detect_page_quad(img_rgb)
+    perspective_h = np.eye(3, dtype=np.float64)
+    rectified_rgb = img_rgb
+    if page_quad is not None:
+        try:
+            rectified_rgb, perspective_h = _correct_perspective(img_rgb, page_quad)
+            page_info["corrected"] = True
+            page_info["page_size"] = [int(rectified_rgb.shape[1]), int(rectified_rgb.shape[0])]
+            page_info["corners"] = [[round(float(px), 1), round(float(py), 1)] for px, py in page_quad]
+        except cv2.error:
+            logger.warning("Page perspective correction failed; continuing with original geometry")
+            rectified_rgb = img_rgb
+            perspective_h = np.eye(3, dtype=np.float64)
+            page_info["corrected"] = False
+            page_info["reason"] = "warp_failed"
+    timings["page_detection"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    orientation_angle, orientation_info = _detect_orientation(rectified_rgb)
     timings["orientation_probe"] = time.perf_counter() - t0
 
-    base_rgb = _rotate_orientation(img_rgb, orientation_angle)
+    base_rgb = _rotate_orientation(rectified_rgb, orientation_angle)
     base_gray = _to_gray(base_rgb)
+    rw, rh = rectified_rgb.shape[1], rectified_rgb.shape[0]
 
     t0 = time.perf_counter()
     skew_angle = _estimate_skew_angle(base_gray)
@@ -513,8 +704,10 @@ def prepare_image_for_ocr(img_rgb: np.ndarray) -> PreparedImage:
     if best_rgb.ndim == 2:
         best_rgb = cv2.cvtColor(best_rgb, cv2.COLOR_GRAY2RGB)
 
-    # Compose the affine transform original -> prepared.
-    orientation_m = _orientation_matrix(orientation_angle, w, h)
+    # Compose the transform original -> prepared. Without perspective
+    # correction this is the same affine transform as before; with perspective
+    # it is a full projective homography (original px -> prepared px).
+    orientation_m = _orientation_matrix(orientation_angle, rw, rh)
     scale_m = np.array(
         [[factor, 0.0, 0.0], [0.0, factor, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64
     )
@@ -524,9 +717,13 @@ def prepare_image_for_ocr(img_rgb: np.ndarray) -> PreparedImage:
         skew_m = np.vstack([warp_2x3, [0.0, 0.0, 1.0]])
     else:
         skew_m = np.eye(3)
-    forward_3x3 = skew_m @ scale_m @ orientation_m
-    forward = forward_3x3[:2, :]
-    inverse = cv2.invertAffineTransform(forward)
+    forward_3x3 = skew_m @ scale_m @ orientation_m @ perspective_h
+    has_projective = bool(page_info.get("corrected")) or bool(
+        np.any(np.abs(forward_3x3[2, :2]) > 1e-9)
+    )
+    forward = forward_3x3 if has_projective else forward_3x3[:2, :]
+    inverse_3x3 = np.linalg.inv(forward_3x3)
+    inverse = inverse_3x3 if has_projective else inverse_3x3[:2, :]
     timings["total_prepare"] = time.perf_counter() - t_start
 
     diagnostics: dict[str, Any] = {
@@ -534,18 +731,21 @@ def prepare_image_for_ocr(img_rgb: np.ndarray) -> PreparedImage:
         "orientation_angle": int(orientation_angle),
         "skew_angle": float(skew_angle),
         "upscale_factor": round(factor, 3),
-        "input_size": [int(w), int(h)],
+        "input_size": [int(original_w), int(original_h)],
         "prepared_size": [int(best_rgb.shape[1]), int(best_rgb.shape[0])],
         "orientation_probe": orientation_info,
+        "perspective": page_info,
+        "perspective_corrected": bool(page_info.get("corrected")),
         "candidates": candidate_diag,
         "timings_seconds": {k: round(float(v), 3) for k, v in timings.items()},
     }
     logger.info(
-        "OCR preprocessing chose %s (orientation=%s deg, skew=%.2f deg, scale=%.2f, %.2fs)",
+        "OCR preprocessing chose %s (orientation=%s deg, skew=%.2f deg, scale=%.2f, perspective=%s, %.2fs)",
         best_name,
         orientation_angle,
         skew_angle,
         factor,
+        bool(page_info.get("corrected")),
         timings["total_prepare"],
     )
     return PreparedImage(

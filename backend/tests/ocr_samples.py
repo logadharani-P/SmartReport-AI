@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -177,6 +178,104 @@ def borderless_table(dest: Path) -> Path:
     return path
 
 
+def perspective_document(dest: Path) -> Path:
+    """Printed page photographed at an angle on a dark background.
+
+    The flat page is perspective-warped onto a quadrilateral so page-boundary
+    detection and perspective correction can be evaluated deterministically.
+    """
+    page = Image.new("RGB", (1200, 850), "white")
+    pd = ImageDraw.Draw(page)
+    pd.text((90, 70), "DAILY ELECTRICAL REPORT", fill=(10, 10, 10), font=_bold(54))
+    lines = [
+        "Record No. EL-2024-018    Issue Date 12/06/2024",
+        "Shift A inspected the main distribution board.",
+        "The standby pump was tested and returned to service.",
+        "All protective relays were checked and found normal.",
+        "Supervisor approval is recorded below.",
+    ]
+    y = 190
+    for line in lines:
+        pd.text((90, y), line, fill=(15, 15, 15), font=_sans(34))
+        y += 78
+    flat = np.asarray(page)
+    canvas_w, canvas_h = 1600, 1100
+    canvas = np.full((canvas_h, canvas_w, 3), 70, dtype=np.uint8)
+    src = np.array(
+        [[0, 0], [page.width - 1, 0], [page.width - 1, page.height - 1], [0, page.height - 1]],
+        dtype=np.float32,
+    )
+    # Slight perspective: top edge narrower than bottom edge.
+    dst = np.array(
+        [[250, 110], [1360, 165], [1325, 1010], [190, 965]], dtype=np.float32
+    )
+    matrix = cv2.getPerspectiveTransform(src, dst)
+    warped = cv2.warpPerspective(flat, matrix, (canvas_w, canvas_h), flags=cv2.INTER_CUBIC)
+    mask = cv2.warpPerspective(
+        np.full((page.height, page.width), 255, dtype=np.uint8),
+        matrix,
+        (canvas_w, canvas_h),
+        flags=cv2.INTER_NEAREST,
+    )
+    canvas[mask > 0] = warped[mask > 0]
+    # Mild sensor noise.
+    rng = np.random.default_rng(77)
+    noisy = np.clip(canvas.astype(np.float32) + rng.normal(0, 2.0, canvas.shape), 0, 255).astype(np.uint8)
+    path = dest / "perspective_document.png"
+    Image.fromarray(noisy).save(path)
+    return path
+
+
+MERGED_FORM_ROWS = [
+    ["Maintenance Log", "", "Date", "2024-06-12"],
+    ["Record No.", "R-2024-07", "Issue", "Pump seal leak"],
+    ["Sl. No.", "Problem or Issue", "Action Taken", "Spares Used"],
+    ["", "", "", ""],
+    ["1", "Seal leaking", "Replaced seal", "2 nos"],
+]
+
+
+def merged_signature_form(dest: Path) -> Path:
+    """Bordered form with a merged header cell, an empty row and a signature."""
+    img = Image.new("RGB", (1400, 1100), "white")
+    draw = ImageDraw.Draw(img)
+    x0, y0 = 100, 80
+    col_widths = [260, 300, 300, 340]
+    row_heights = [90, 90, 90, 90, 90]
+    xs = [x0]
+    for w in col_widths:
+        xs.append(xs[-1] + w)
+    ys = [y0]
+    for h in row_heights:
+        ys.append(ys[-1] + h)
+    # Horizontal separators.
+    for y in ys:
+        draw.line([(xs[0], y), (xs[-1], y)], fill="black", width=4)
+    # Vertical separators: column boundary 1 is missing in the header row only
+    # (row 0, column 0 spans horizontally across columns 0 and 1).
+    for c_idx, x in enumerate(xs):
+        top = ys[1] if c_idx == 1 else ys[0]
+        bottom = ys[-1]
+        draw.line([(x, top), (x, bottom)], fill="black", width=4)
+    for r_idx, row in enumerate(MERGED_FORM_ROWS):
+        for c_idx, value in enumerate(row):
+            if not value:
+                continue
+            font = _bold(34) if r_idx == 0 else _sans(34)
+            draw.text((xs[c_idx] + 18, ys[r_idx] + 26), value, fill="black", font=font)
+    # Signature-like pen strokes in the lower half of the page.
+    points = []
+    for i in range(180):
+        t = i / 179.0
+        sx = 840 + t * 380
+        sy = 790 - 38 * np.sin(t * np.pi * 3.2) - 16 * np.sin(t * np.pi * 11.0)
+        points.append((float(sx), float(sy)))
+    draw.line(points, fill=(20, 20, 80), width=5, joint="curve")
+    path = dest / "merged_signature_form.png"
+    img.save(path)
+    return path
+
+
 def build_samples(dest: Path = SAMPLES_DIR) -> dict[str, Path]:
     dest.mkdir(parents=True, exist_ok=True)
     return {
@@ -186,6 +285,8 @@ def build_samples(dest: Path = SAMPLES_DIR) -> dict[str, Path]:
         "handwritten_note": handwritten_note(dest),
         "bordered_table": bordered_table(dest),
         "borderless_table": borderless_table(dest),
+        "perspective_document": perspective_document(dest),
+        "merged_signature_form": merged_signature_form(dest),
     }
 
 
